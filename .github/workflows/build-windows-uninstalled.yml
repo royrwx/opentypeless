@@ -179,6 +179,10 @@ jobs:
           cross-spawn dependency fix: cross-spawn 7.0.6 -> 7.1.1 (npm override)
           Reason: GHSA-ghv9-86vm-4v8m / CVE-2026-137199 (cross-spawn Critical, CVSS 9.2, Windows command injection via eslint)
           Also fixed: GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f (both fixed in cross-spawn 7.1.1)
+          serde_json dependency fix: serde_json 1.0.150 -> 1.0.157 (cargo update -p serde_json --precise 1.0.157)
+          Reason: RUSTSEC-2026-0649, RUSTSEC-2026-0650 (serde_json, fixed in 1.0.157)
+          Note: serde_json is a direct runtime dependency of OpenTypeless and is compiled into the EXE.
+          Rust source code: NOT modified (only src-tauri/Cargo.lock changed for this fix).
           OpenTypeless application source code: NOT modified (no src/ or src-tauri/ changes).
           This is an UNOFFICIAL uninstalled build from the royrwx/opentypeless fork.
           WebView2 Runtime requirement: Microsoft Edge WebView2 Runtime is required on the target computer.
