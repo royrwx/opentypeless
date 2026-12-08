@@ -1,24 +1,30 @@
 name: Build Windows Uninstalled EXE
 
 # Build-only workflow in the royrwx/opentypeless fork.
-# Builds OpenTypeless v1.1.95 from source as a no-install EXE only.
-# No MSI, no NSIS, no installer. Build command: npx tauri build --no-bundle
+# Builds OpenTypeless as a no-install EXE only. No MSI, no NSIS, no installer.
+# Build command: npx tauri build --no-bundle
 # Data storage is NOT changed: AppData / Credential Manager stay as upstream.
+# The workflow builds the TRIGGERING ref (e.g. fix/ws-8.23.0), not a pinned tag,
+# so a dependency patch on a branch is what actually gets built and audited.
+# Upstream release being built: v1.1.95 (commit 4e5aedbea7386ef9fffb2c1232d2b0f11cd0929c);
+# the fork build commit is recorded in BUILD-INFO.txt.
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+  id-token: write
+  attestations: write
 
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: v1.1.95
+          ref: ${{ github.ref }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -47,16 +53,22 @@ jobs:
           "Tauri CLI: $(npx tauri --version)" | Add-Content versions.txt
           Get-Content versions.txt
 
-      - name: Verify Rust dependencies (locked)
-        run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: "npm audit gate (all deps) - fail on High/Critical"
+        shell: pwsh
+        run: |
+          npm audit --audit-level=high > npm-audit-full.txt 2>&1
+          $code = $LASTEXITCODE
+          Get-Content npm-audit-full.txt
+          "npm audit (all) exit code: $code" | Add-Content versions.txt
+          if ($code -ne 0) { Write-Error "npm audit gate failed (exit $code). See npm-audit-full.txt output above."; exit $code }
 
-      - name: "npm audit gate - fail on High/Critical"
+      - name: "npm audit gate (omit dev) - fail on High/Critical"
         shell: pwsh
         run: |
           npm audit --omit=dev --audit-level=high > npm-audit.txt 2>&1
           $code = $LASTEXITCODE
           Get-Content npm-audit.txt
-          "npm audit exit code: $code" | Add-Content versions.txt
+          "npm audit (--omit=dev) exit code: $code" | Add-Content versions.txt
           if ($code -ne 0) { Write-Error "npm audit gate failed (exit $code). See npm-audit.txt output above."; exit $code }
 
       - name: Install cargo-audit
@@ -70,6 +82,24 @@ jobs:
           Get-Content cargo-audit.txt
           "cargo audit exit code: $code" | Add-Content versions.txt
           if ($code -ne 0) { Write-Error "cargo audit gate failed (exit $code). See cargo-audit.txt output above."; exit $code }
+
+      - name: Verify Rust dependencies (locked)
+        run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Rust tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Typecheck frontend
+        run: npx tsc --noEmit
+
+      - name: Test frontend
+        run: npm test
+
+      - name: Build frontend
+        run: npm run build
 
       - name: Build release executable (no bundle, no installer)
         run: npx tauri build --no-bundle
@@ -128,39 +158,52 @@ jobs:
           "WebView2 runtime file present on runner: $wv2" | Add-Content smoke-data-paths.txt
           Get-Content smoke-data-paths.txt
 
-      - name: Assemble dist-portable
+      - name: Assemble dist-uninstalled
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist-portable | Out-Null
-          Copy-Item src-tauri/target/release/OpenTypeless.exe dist-portable/
-          Get-ChildItem src-tauri/target/release/*.dll -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName dist-portable/ }
-          Get-ChildItem src-tauri/target/release/*.exe -ErrorAction SilentlyContinue | Where-Object Name -ne 'OpenTypeless.exe' | ForEach-Object { Copy-Item $_.FullName dist-portable/ }
-          if (Test-Path src-tauri/target/release/resources) { Get-ChildItem src-tauri/target/release/resources -Recurse -File | ForEach-Object { Copy-Item $_.FullName dist-portable/ } }
-          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md dist-portable/
-          if (Test-Path src/assets/fonts/prompt/OFL.txt) { Copy-Item src/assets/fonts/prompt/OFL.txt dist-portable/Prompt-OFL.txt }
-          Get-ChildItem dist-portable -File | Sort-Object Name | Select-Object Name, Length | Format-Table -AutoSize
+          New-Item -ItemType Directory -Path dist-uninstalled | Out-Null
+          Copy-Item src-tauri/target/release/OpenTypeless.exe dist-uninstalled/
+          Get-ChildItem src-tauri/target/release/*.dll -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName dist-uninstalled/ }
+          Get-ChildItem src-tauri/target/release/*.exe -ErrorAction SilentlyContinue | Where-Object Name -ne 'OpenTypeless.exe' | ForEach-Object { Copy-Item $_.FullName dist-uninstalled/ }
+          if (Test-Path src-tauri/target/release/resources) { Get-ChildItem src-tauri/target/release/resources -Recurse -File | ForEach-Object { Copy-Item $_.FullName dist-uninstalled/ } }
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md dist-uninstalled/
+          if (Test-Path src/assets/fonts/prompt/OFL.txt) { Copy-Item src/assets/fonts/prompt/OFL.txt dist-uninstalled/Prompt-OFL.txt }
+          Get-ChildItem dist-uninstalled -File | Sort-Object Name | Select-Object Name, Length | Format-Table -AutoSize
           $versions = Get-Content versions.txt -Raw
           $exeInfo = Get-Content exe-info.txt -Raw
           $buildDate = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss K')
           @"
-          OpenTypeless - Windows x64 no-install build
-          ============================================
+          OpenTypeless - Windows x64 no-install build (UNOFFICIAL)
+          =========================================================
           Repository URL: https://github.com/tover0314-w/opentypeless
-          Release Tag: v1.1.95
-          Full commit SHA: 4e5aedbea7386ef9fffb2c1232d2b0f11cd0929c
+          Upstream Release Tag: v1.1.95
+          Upstream commit SHA: 4e5aedbea7386ef9fffb2c1232d2b0f11cd0929c
+          Fork build commit: $env:GITHUB_SHA
+          Fork repository: https://github.com/royrwx/opentypeless
           Build date/time: $buildDate
           $versions
           $exeInfo
           Build command: npx tauri build --no-bundle
-          npm audit: passed (gate --audit-level=high; see workflow log / npm-audit.txt)
-          cargo audit: passed (see workflow log / cargo-audit.txt)
+          npm audit: passed (gates --audit-level=high, full and --omit=dev; see workflow log)
+          cargo audit: passed (see workflow log)
+          ws dependency fix: ws 8.21.0 -> 8.23.0 (npm override scoped to jsdom only)
+          Reason: GHSA-37g9-w4hg-h9qr / CVE-2026-140009 (ws High, CVSS 7.5)
+          cross-spawn dependency fix: cross-spawn 7.0.6 -> 7.1.1 (npm override)
+          Reason: GHSA-ghv9-86vm-4v8m / CVE-2026-137199 (cross-spawn Critical, CVSS 9.2, Windows command injection via eslint)
+          Also fixed: GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f (both fixed in cross-spawn 7.1.1)
+          serde_json dependency fix: serde_json 1.0.150 -> 1.0.157 (cargo update -p serde_json --precise 1.0.157)
+          Reason: RUSTSEC-2026-0649, RUSTSEC-2026-0650 (serde_json, fixed in 1.0.157)
+          Note: serde_json is a direct runtime dependency of OpenTypeless and is compiled into the EXE.
+          Rust source code: NOT modified (only src-tauri/Cargo.lock changed for this fix).
+          OpenTypeless application source code: NOT modified (no src/ or src-tauri/ changes).
+          This is an UNOFFICIAL uninstalled build from the royrwx/opentypeless fork.
           WebView2 Runtime requirement: Microsoft Edge WebView2 Runtime is required on the target computer.
           Administrator: not required.
           IMPORTANT: This is a NO-INSTALL build, NOT a full Portable build.
           Settings, SQLite, history, dictionary, logs and API keys are stored in the
           normal Windows locations (AppData / Windows Credential Manager), NOT next
           to the EXE. Moving the EXE does not move your data.
-          "@ | Set-Content dist-portable/BUILD-INFO.txt -Encoding utf8
+          "@ | Set-Content dist-uninstalled/BUILD-INFO.txt -Encoding utf8
           @"
           OpenTypeless - DATA-PATHS.txt (v1.1.95, Windows x64 no-install build)
           ====================================================================
@@ -193,17 +236,38 @@ jobs:
           Runtime observation from the smoke test on the GitHub Actions runner:
           ====================================================================
           $(Get-Content smoke-data-paths.txt -Raw)
-          "@ | Set-Content dist-portable/DATA-PATHS.txt -Encoding utf8
-          Get-ChildItem dist-portable -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
+          "@ | Set-Content dist-uninstalled/DATA-PATHS.txt -Encoding utf8
+          Get-ChildItem dist-uninstalled -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
-          } | Set-Content dist-portable/SHA256SUMS.txt -Encoding utf8
-          Get-Content dist-portable/BUILD-INFO.txt
-          Get-Content dist-portable/SHA256SUMS.txt
+          } | Set-Content dist-uninstalled/SHA256SUMS.txt -Encoding utf8
+          Get-Content dist-uninstalled/BUILD-INFO.txt
+          Get-Content dist-uninstalled/SHA256SUMS.txt
+
+      - name: Create release ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist-uninstalled\* -DestinationPath OpenTypeless-1.1.95-windows-x64-uninstalled.zip
+          $zip = Get-Item OpenTypeless-1.1.95-windows-x64-uninstalled.zip
+          "ZIP size bytes: $($zip.Length)" | Tee-Object -FilePath zip-info.txt
+          "ZIP SHA-256: $((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant())" | Add-Content zip-info.txt
+          Get-Content zip-info.txt
+
+      - name: Attest OpenTypeless.exe
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist-uninstalled/OpenTypeless.exe
+
+      - name: Attest release ZIP
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: OpenTypeless-1.1.95-windows-x64-uninstalled.zip
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: OpenTypeless-1.1.95-windows-x64-uninstalled
-          path: dist-portable/
+          path: |
+            dist-uninstalled/
+            OpenTypeless-1.1.95-windows-x64-uninstalled.zip
           retention-days: 7
           if-no-files-found: error
