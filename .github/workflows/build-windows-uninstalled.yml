@@ -50,7 +50,7 @@ jobs:
       - name: Verify Rust dependencies (locked)
         run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
 
-      - name: npm audit (gate: fail on High/Critical)
+      - name: "npm audit gate - fail on High/Critical"
         shell: pwsh
         run: |
           npm audit --omit=dev --audit-level=high > npm-audit.txt 2>&1
@@ -62,7 +62,7 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
-      - name: cargo audit (gate: fail on findings)
+      - name: "cargo audit gate - fail on findings"
         shell: pwsh
         run: |
           cargo audit --file src-tauri/Cargo.lock > cargo-audit.txt 2>&1
